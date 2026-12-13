@@ -78,6 +78,21 @@ inferred from the command line (`outside-path`) and policy keyword hits
 - The AppContainer SID is never granted the audit directory, so a confined
   process cannot rewrite or erase its own record.
 
+## Install path
+
+- The supported one-step install is the GitHub spec
+  `github:dsdwae/dsh-sandbox-plugin` in the Plugins page. A bare package name
+  does not resolve: the plugin is not published to npm.
+- The package ships prebuilt binaries under `bundle/executor/`;
+  `ensureExecutorInstalled()` copies anything missing into
+  `%UserProfile%\.dsh\sandbox\executor` when the plugin loads, so no installer run
+  is required. Verified against an empty `DSH_HOME` (8 files, second call no-op).
+- **After changing the executor, rebuild Release and refresh `bundle/executor/`**
+  or installed copies will ship stale binaries. The installed profile's copy
+  takes precedence once it exists, so an old local install also masks the bundle.
+- `package.json` `files` must keep `bundle/**`, or the published tarball drops the
+  binaries.
+
 ## Bugs found and fixed during this work
 
 - **BOM broke the settings page.** `Install.ps1` wrote `sandbox.json` with a BOM

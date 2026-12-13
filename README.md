@@ -33,6 +33,26 @@ Contributor context lives in `AGENTS.md`, then `MEMORY.md` and `HANDOVER.md`.
 
 ## Install
 
+### From DSH, in one step
+
+Open the **Plugins** page and enter this spec where it asks for a package or
+URL:
+
+```text
+github:dsdwae/dsh-sandbox-plugin
+```
+
+That is all. The package ships prebuilt executor binaries under
+`bundle/executor`; on load the plugin copies whatever is missing into
+`%UserProfile%\.dsh\sandbox\executor` and connects. No build step and no
+installer run are needed.
+
+A **bare package name will not resolve**: this plugin is not published to the npm
+registry, so `dsh-sandbox-plugin` alone has nothing to download. Use the GitHub
+spec above, or a full `https://github.com/dsdwae/dsh-sandbox-plugin` URL.
+
+### From a local checkout
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\mcp-hub-extension\Install.ps1
 ```

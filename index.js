@@ -4,6 +4,7 @@ import fs from 'node:fs'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 export const name = 'mcp-hub-sandbox'
 export const inject = ['tools', 'workingDirectory']
@@ -19,6 +20,9 @@ const DEFAULTS = {
 export function apply(ctx, config = {}) {
   const settings = normalizeConfig(config)
   const client = new ExecutorClient(settings)
+  // Provision the executor before anything tries to connect, so installing the
+  // package is enough to get a working sandbox.
+  ensureExecutorInstalled()
   // The settings page shows the working directory before any command has run.
   if (!observedWorkingDirectory && ctx.workingDirectory?.defaultDirectory)
     observedWorkingDirectory = ctx.workingDirectory.defaultDirectory
@@ -131,6 +135,52 @@ const DEFAULT_CONFIG = {
   ExtraRoots: [],
 }
 const SANDBOX_AUDIT_PATH = path.join(DSH_SANDBOX_DIR, 'audit', 'audit.jsonl')
+// The published package carries prebuilt binaries so that installing the plugin
+// from a spec is enough: no build step, no separate installer run.
+const PACKAGE_DIR = path.dirname(fileURLToPath(import.meta.url))
+const BUNDLED_EXECUTOR_DIR = path.join(PACKAGE_DIR, 'bundle', 'executor')
+const EXECUTOR_FILES = [
+  'MCPHub.SandboxExecutor.exe',
+  'MCPHub.SandboxExecutor.dll',
+  'MCPHub.SandboxExecutor.deps.json',
+  'MCPHub.SandboxExecutor.runtimeconfig.json',
+  'MCPHub.WindowStationProvisioner.exe',
+  'MCPHub.WindowStationProvisioner.dll',
+  'MCPHub.WindowStationProvisioner.deps.json',
+  'MCPHub.WindowStationProvisioner.runtimeconfig.json',
+]
+
+/**
+ * Copies the bundled executor into the user's sandbox directory when it is
+ * missing. This is what makes `plugin_manager install_bundle <spec>` sufficient:
+ * the plugin starts, notices there is no executor, provisions it, and connects.
+ * Existing files are never overwritten, so a newer install (or a local build)
+ * is left alone.
+ */
+export function ensureExecutorInstalled(targetDir = path.join(DSH_SANDBOX_DIR, 'executor')) {
+  try {
+    if (!fs.existsSync(BUNDLED_EXECUTOR_DIR)) {
+      return { installed: false, reason: 'no bundled executor in this package', targetDir }
+    }
+    const missing = EXECUTOR_FILES.filter((name) => !fs.existsSync(path.join(targetDir, name)))
+    if (missing.length === 0) return { installed: false, reason: 'already present', targetDir }
+    fs.mkdirSync(targetDir, { recursive: true })
+    const copied = []
+    for (const name of missing) {
+      const source = path.join(BUNDLED_EXECUTOR_DIR, name)
+      if (!fs.existsSync(source)) continue
+      fs.copyFileSync(source, path.join(targetDir, name))
+      copied.push(name)
+    }
+    return { installed: copied.length > 0, copied, targetDir }
+  } catch (error) {
+    return {
+      installed: false,
+      reason: error instanceof Error ? error.message : String(error),
+      targetDir,
+    }
+  }
+}
 // Last working directory a pwsh call asked for; the settings page shows it as
 // the root the sandbox already grants, and extra roots are everything else.
 let observedWorkingDirectory = null
@@ -755,6 +805,9 @@ class ExecutorClient {
       await this.connectOnce()
       return
     } catch { /* executor may not be running */ }
+    // Self-heal a missing binary (first run after installation, or a wiped
+    // profile) before spawning.
+    ensureExecutorInstalled()
     if (this.settings.autoStart !== false) await this.startExecutor()
     let lastError
     for (let attempt = 0; attempt < 80; attempt += 1) {

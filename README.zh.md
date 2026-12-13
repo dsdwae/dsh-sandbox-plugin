@@ -32,12 +32,30 @@
 
 ## 安装
 
+### 在 DSH 里一步安装
+
+打开插件页，在"包名或地址"输入框里填：
+
+```text
+github:dsdwae/dsh-sandbox-plugin
+```
+
+就这一步。包内自带预编译的执行器二进制（`bundle/executor`），插件加载时会把缺失
+的文件复制到 `%UserProfile%\.dsh\sandbox\executor` 并连上，不需要编译、也不需要
+单独跑安装脚本。
+
+**直接输入裸包名解析不到**：本插件没有发布到 npm 仓库，单写 `dsh-sandbox-plugin`
+没有可下载的包。请用上面的 GitHub 规格，或完整的
+`https://github.com/dsdwae/dsh-sandbox-plugin` 地址。
+
+### 从本地源码安装
+
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\mcp-hub-extension\Install.ps1
 ```
 
-脚本会把执行器和守护程序复制到用户目录，并把 `sandbox.json` 补齐到当前格式。
-只有需要清理旧版本遗留的计划任务时，才需要以管理员身份运行。
+脚本会把执行器和守护程序复制到用户目录，并把 `sandbox.json` 补齐到当前格式。只有
+需要清理旧版本遗留的计划任务时，才需要以管理员身份运行。
 
 ## 到底拦了什么，靠什么拦
 
