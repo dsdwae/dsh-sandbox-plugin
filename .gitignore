@@ -16,3 +16,10 @@ docs/screenshots/
 Thumbs.db
 .DS_Store
 docs/archive/review/
+docs/promo/out/
+docs/promo/build/clips/
+docs/promo/frames/*.png
+directorx_output/
+docs/promo/build/silent.mp4
+docs/promo/build/audio-mix.m4a
+docs/promo/build/narration.mp3
