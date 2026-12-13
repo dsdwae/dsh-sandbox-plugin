@@ -1,118 +1,124 @@
 # DSH Sandbox Plugin
 
-Complete DSH sandbox project: a thin Host + Client plugin at the repository root
-and the Windows AppContainer executor under `executor/`.
+**English** | [中文](README.zh.md)
+
+A DSH Host + Client plugin that routes `pwsh` tool calls through a Windows
+AppContainer executor, with scoped filesystem access, an auditable ledger,
+on-demand desktop isolation, and two UI surfaces.
+
+The plugin works **without MCP Hub**. The optional helper under
+`mcp-hub-extension/` only installs and updates the binary layout.
+
+## Layout
 
 ```text
 .
-├─ index.js / client.js / package.json   DSH plugin
-├─ executor/                              C# executor
-├─ mcp-hub-extension/                     optional MCP Hub installer helper
-├─ docs/                                  current notes (archive/ = cold storage)
-└─ dist/                                  packaged plugin ZIP
+├─ index.js / client.js / package.json   DSH plugin (Host + Client)
+├─ executor/                              C# AppContainer executor
+├─ mcp-hub-extension/                     optional installer helper
+├─ docs/                                  design notes (archive/ = cold storage)
+└─ dist/                                  packaged plugin ZIP (not tracked)
 ```
 
-Read `AGENTS.md` first for the context budget, then `MEMORY.md` and
-`HANDOVER.md`. Do not load `docs/archive/` for routine work.
+Contributor context lives in `AGENTS.md`, then `MEMORY.md` and `HANDOVER.md`.
 
-The plugin is independent of MCP Hub. It only needs:
+## Requirements
 
-- the executor at `%UserProfile%\.dsh\sandbox\executor`, or
-  `MCPHUB_SANDBOX_EXECUTOR`;
-- the sidecar config at `%UserProfile%\.dsh\sandbox\sandbox.json`;
-- for private-desktop isolation, the elevated keeper task.
+- Windows 10/11, .NET 8 runtime.
+- The executor installed at `%UserProfile%\.dsh\sandbox\executor`
+  (or point `MCPHUB_SANDBOX_EXECUTOR` at it).
+- A sidecar config at `%UserProfile%\.dsh\sandbox\sandbox.json`.
+- **No administrator rights** for the sandbox itself. Elevation is requested
+  only when you switch desktop protection on, and only for that one process.
 
-MCP Hub is optional. An MCP Hub installer/controller UI exists in this
-repository but is **not finished and is not included in the Git release
-package**. The plugin works without MCP Hub.
+## Install
 
-## Composer control, header badge, settings page and floating console
-
-The Client half adds four surfaces:
-
-- a **round shield button** in the composer tool row (`conversation.input.left`);
-- a **sandbox badge** in the conversation header
-  (`conversation.session.header.utilities`) with a state dot;
-- a **draggable floating console** (`shell.overlay`): opened by the badge or the
-  composer button, moved by its title bar, position remembered in
-  `localStorage['dshsb.console.pos']`, closed by × or Escape;
-- the **沙箱 settings page** (`settings.section` + icon) with the full picture.
-
-The console and the page render the same data and actions; the console is the
-in-session view, the page is the complete one.
-
-### Styling
-
-The stylesheet is rendered as a `<style>` React element inside each surface
-instead of being pushed through a loader-provided `styles` global. Relying on
-that global failed silently: when it is absent the guard skipped the injection
-and every surface arrived as unstyled text.
-
-### What starts automatically, and what does not
-
-Everything except screen protection is active as soon as the plugin loads:
-AppContainer execution, the workspace scope, extra roots, the keyword policy and
-the audit trail. **Screen protection is manual**: the console and the page both
-carry a `启动防护` button that starts the keeper task and waits for the private
-WindowStation to report ACTIVE. The default config keeps
-`AllowDesktopInteraction = true` so a fresh install never silently takes over the
-user's desktop.
-
-### Sections
-
-- **运行状态** — state word (protected / degraded / offline / off), one line of
-  explanation, executor warnings, and three metrics (commands this run,
-  out-of-scope records, extra roots).
-- **屏幕防护** — requested / active / keeper installed / keeper running, plus the
-  start-stop control.
-- **允许访问的目录** — the working directory as a read-only row, extra roots as
-  removable rows, an input to add one. Roots that contain the sandbox directory
-  (and therefore `sandbox.json` plus the audit trail) or that name a whole drive
-  are refused with an explicit error.
-- **越权记录** — timestamps, command excerpts, outside paths and a kind badge,
-  labelled as inferred from command lines rather than kernel-confirmed denials.
-  The section header carries **导出** (downloads the JSONL ledger as
-  `sandbox-audit-<timestamp>.jsonl`) and **清除** (two-step confirm; empties the
-  ring and deletes the file). Stored commands are capped at 500 characters.
-- **拦截关键词** — the `BlockedTools` list, editable as chips. Ships **empty**:
-  the filter is a coarse substring match on the tool name and the plaintext
-  command, useful as a user-owned convenience, not as a security boundary.
-  Directory and desktop isolation are enforced by the kernel and do not depend
-  on it.
-- **运行信息** — executor path, config path, network posture, refresh, open config.
-
-The audit trail lives at `%UserProfile%\.dsh\sandbox\audit\audit.jsonl`
-(JSON Lines, 2 MB rotation). The AppContainer SID is never granted that
-directory, so a confined process cannot rewrite or erase its own record.
-
-## Verified through the Host path (2026-12-13)
-
-```text
-plugin                      active; pwsh runs inside the AppContainer
-in-sandbox USERPROFILE      %UserProfile%\.dsh\sandbox\runtime\<session>\profile
-first ExecuteTool           0.8 s   (39.7 s before the stable-identity fix)
-PATH ACL warm-up            0.5 s   (41 s before the grant-skip fix)
-step1 / step2 / step3       4 PASS / 6 PASS / 6 PASS  (2.3 / 3.6 / 4.8 s)
-Health                      degraded=false, DesktopIsolation=ACTIVE
-toolchain inside sandbox    python 3.10 + pip, git 2.55, dotnet 8, java 22
-profile read from sandbox   access denied (workspace writes still allowed)
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\mcp-hub-extension\Install.ps1
 ```
 
-Desktop probe through the installed plugin:
+The script copies the executor and the keeper binary into the user profile and
+brings `sandbox.json` up to date. Running it elevated is only needed to remove a
+legacy scheduled task from an older installation.
 
-```text
-GetDC=-2097078719 error=0
-BitBlt=False Pixel=0x00000000
-OpenInputDesktop=0 error=1
-DESKTOP_DENIED
-```
+## What is enforced, and by what
 
-> The UI itself must be checked after the DSH restart that loads the Client
-> half; Host-side registration alone does not prove the rendered control.
+Three independent layers. They are not interchangeable.
+
+| Layer | Mechanism | Strength | Default |
+|---|---|---|---|
+| Filesystem scope | AppContainer token + ACL grants (kernel) | strong; programs cannot bypass it | on |
+| Desktop / screen isolation | private WindowStation held by an elevated keeper | strong | **off** |
+| Keyword policy | substring match on tool name and plaintext command | weak; a convenience filter | empty |
+
+**Filesystem scope.** Commands run under an AppContainer SID. The executor
+grants only the working directory, configured extra roots, its own runtime and
+profile directories, the directories on `PATH` (read/execute), and the program
+file. Everything else is denied for reads *and* writes, whatever language the
+command uses: Python `open()` on an outside path fails exactly like PowerShell.
+
+**Desktop isolation.** A private WindowStation, held by an elevated process,
+becomes the child's desktop. Screen capture and input then fail inside the
+sandbox (`BitBlt=False`, `OpenInputDesktop=0`, `DESKTOP_DENIED`). It is off until
+you switch it on.
+
+**Keyword policy.** `BlockedTools` matches the tool name and the plaintext
+command. It ships empty and is yours to edit. It is a convenience filter, not a
+security boundary: it can be evaded by spelling, and broad keywords produce false
+positives (a path containing `screenshots` once blocked a legitimate command).
+
+**Audit.** Observational, not enforcement. It records command lines that
+reference absolute paths outside the workspace (`outside-path`) and policy hits
+(`blocked-tool`). It is inferred from command text, not a kernel denial log.
+
+## UI surfaces
+
+- **Settings page** — Settings → Sandbox: status, screen protection, allowed
+  directories, keyword policy, audit ledger, runtime information.
+- **Floating console** — a draggable panel over the conversation, opened from the
+  header badge or the composer shield button, position remembered per user. Close
+  it with × or Escape.
+- **Header badge** — a state dot plus the label in the conversation header.
+- **Composer button** — a round shield in the composer tool row.
+
+The UI currently ships Chinese labels; the section names above are translations.
+
+### What starts by itself
+
+Everything except screen protection starts with the plugin: AppContainer
+execution, workspace scope, extra roots, the keyword policy, and the audit
+ledger. Screen protection is a deliberate act:
+
+1. Click **Start protection**.
+2. Windows shows **one UAC prompt**.
+3. A console window opens and stays open — it holds the private desktop. It says
+   in English that protection is active and that the window must stay open.
+4. Click **Stop protection** (or close that window) to release the desktop. The
+   keeper notices within about two seconds and closes itself.
+
+The keeper is **not** a scheduled task: nothing elevated runs while protection is
+off, and no process is left behind.
+
+## Allowed directories
+
+The working directory is always granted. You can add extra roots in the panel;
+each is granted read/write on the next command. Roots are refused when they would
+contain the sandbox directory itself (that would let a confined process rewrite
+`sandbox.json` and erase its own audit trail) or when they name a whole drive.
+
+## Audit ledger
+
+- File: `%UserProfile%\.dsh\sandbox\audit\audit.jsonl` (JSON Lines, 2 MB
+  rotation, 200-entry in-memory ring).
+- Stored commands are capped at 500 characters.
+- **Export** downloads the ledger as `sandbox-audit-<timestamp>.jsonl`.
+- **Clear** empties the ring and deletes the file, behind a two-step confirm.
+- The AppContainer SID is never granted the audit directory, so a confined
+  process cannot edit or erase its own record.
 
 ## Config
 
-`cordis.patch.yml` supplies:
+`cordis.patch.yml` supplies the plugin wiring:
 
 - `executorPath` — empty means auto-discovery;
 - `pipeName` — default `MCPHubSandboxExecutor`;
@@ -120,73 +126,75 @@ DESKTOP_DENIED
 - `shellPath` — default `powershell.exe`;
 - `interceptTools` — default `["pwsh"]`.
 
-Policy is edited in `%UserProfile%\.dsh\sandbox\sandbox.json` or through the
-composer control. The plugin has no config-writing tool.
+Policy lives in `%UserProfile%\.dsh\sandbox\sandbox.json` and is edited from the
+panel or by hand; the executor hot-reloads it.
 
 | Field | Meaning |
 |---|---|
-| `EnforceSandbox` | false runs commands without AppContainer confinement |
-| `AllowDesktopInteraction` | false uses the private WindowStation when configured |
-| `PrivateWindowStation` | private WindowStation name; empty = default desktop |
-| `PythonRedirects` | redirect pip/python caches and `PYTHONPATH` |
-| `EnableNetwork` | enable the loopback proxy and `internetClient` |
-| `BlockedTools` | keyword match against the command line (weak filter) |
-| `ExecutionTimeoutMs` | executor upper timeout; request timeout is clamped to it |
+| `EnforceSandbox` | `false` runs commands without AppContainer confinement |
+| `AllowDesktopInteraction` | `false` requests the private WindowStation; `true` means protection off |
+| `PrivateWindowStation` | window station name used when protection is on |
+| `ExtraRoots` | additional writable directories outside the working directory |
+| `BlockedTools` | keyword list matched against tool name and command text; empty by default |
+| `PythonRedirects` | redirect pip/python caches and `PYTHONPATH` into the sandbox profile |
+| `EnableNetwork` | enable the loopback proxy and `internetClient` capability |
+| `ExecutionTimeoutMs` | executor upper timeout; request timeouts are clamped to it |
 
 ## Behavior
 
 - `pwsh` foreground calls are forwarded with the session cwd and command.
 - `run_in_background` and per-call `sandbox_permissions` are rejected.
-- Nonzero exits are returned as normal results with `[exit code: N]`.
-- If the executor or keeper is unavailable, the tool fails closed with
-  `SANDBOX_UNAVAILABLE`.
-- `Ping` returns a `Health` object; the composer control surfaces
-  `Degraded`/`Warning` when desktop isolation is inactive.
-- One stable AppContainer identity (`MCPHubSandbox`) is reused across executor
-  runs, so the container profile and the ACL grants applied for a workspace
-  survive DSH sessions.
-- The keeper task holds no triggers: it is started on demand when the user
-  switches screen protection on, and releases itself (and the WindowStation) as
-  soon as protection is switched off. The provisioner is a `WinExe`, so no
-  console window appears; every start/exit is written to
-  `%UserProfile%\.dsh\sandbox\logs\keeper.log`.
+- Nonzero exits are normal results, reported with `[exit code: N]`.
+- If the executor is unreachable the call fails closed with `SANDBOX_UNAVAILABLE`.
+  A missing keeper only matters when desktop protection is switched on.
+- One stable AppContainer identity (`MCPHubSandbox`) is reused across runs, so the
+  container profile and the ACL grants applied to a workspace survive sessions.
+- Only one executor runs per user session; a second instance exits immediately.
+- Status reads use their own short-lived pipe connection, so a poll never queues
+  behind a running command.
+
+## Verification
+
+Measured on the author's machine, 2026-12-13:
+
+```text
+plugin                      active; pwsh runs inside the AppContainer
+in-sandbox USERPROFILE      %UserProfile%\.dsh\sandbox\runtime\<session>\profile
+first ExecuteTool           0.8 s   (39.7 s before the stable-identity fix)
+PATH ACL warm-up            0.5 s   (41 s before the grant-skip fix)
+step1 / step2 / step3       4 PASS / 6 PASS / 6 PASS
+toolchain inside sandbox    python 3.10 + pip, git 2.55, dotnet 8, java 22
+profile read from sandbox   access denied (workspace writes still allowed)
+desktop probe in sandbox    BitBlt=False, OpenInputDesktop=0, DESKTOP_DENIED
+```
+
+The executor tests bind one pipe name, so run them serially with the plugin
+disabled:
+
+```powershell
+dotnet build .\executor\MCPHub.SandboxExecutor.csproj -c Debug
+powershell -NoProfile -ExecutionPolicy Bypass -File .\executor\tests\step1-hot-reload.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\executor\tests\step2-pipe.ps1
+powershell -NoProfile -ExecutionPolicy Bypass -File .\executor\tests\step3-sandbox.ps1
+```
 
 ## Known limitations
 
-- Only `pwsh` is intercepted; DSH `read`/`write`/`glob` are outside the sandbox.
+- Only `pwsh` is intercepted. DSH's own file tools (`read`, `write`, `edit`,
+  `glob`, `grep`) run in the Host process, outside the sandbox, and can reach
+  anything the user can. This is the largest remaining gap.
 - Inside the sandbox, `Remove-Item` and `cmd /c del` fail with access denied even
-  though the ACL grants the sandbox SID full control and `[IO.File]::Delete()`
-  succeeds on the same file. Use the .NET delete APIs from a sandboxed shell;
-  `dotnet build` and other .NET-based tooling are unaffected.
-- `BlockedTools` is a keyword filter, not a security boundary.
-- `PrivateWindowStation` requires the elevated keeper; without it the executor
-  fails closed and `Health` reports `UNAVAILABLE`.
-- A toolchain installed where `ALL APPLICATION PACKAGES` has no read/execute
-  grant (user-profile paths, other drives) fails inside the sandbox until an
-  elevated run grants it. Program Files installs normally work as-is.
-- ~48 stale `mcphubsandbox_*` folders under `%LOCALAPPDATA%\Packages` are left
-  over from the old per-run identity; no GC command exists yet.
-- `dist\` predates the current keeper/executor code and carries `scripts\`
-  helpers that are not in the working tree.
-- The composer/keeper UI changes require a DSH restart to load the Client half.
-- MCP Hub integration is optional and incomplete.
-
-## MCP Hub extension
-
-`mcp-hub-extension/Install.ps1` is optional and must be run elevated. It copies
-the executor/provisioner, sets `PrivateWindowStation`, and registers the
-self-healing keeper scheduled task (`MCPHubSandboxKeeper`). This package does not
-include the MCP Hub application or its controller source.
-
-## Tests
-
-Re-run 2026-12-13 on this machine (all three bind the same pipe, so run serially):
-
-- Step 1: 4 PASS — 2.3 s
-- Step 2: 6 PASS — 3.6 s (includes a real `ExecuteTool` run)
-- Step 3: 6 PASS — 4.8 s
-- MCP Hub: e2e 36 + pipe 80 + legacy 32 (historical, last run before the move).
+  though the ACL grants full control and `[IO.File]::Delete()` succeeds on the
+  same file. Use the .NET delete APIs from a sandboxed shell; `dotnet build` and
+  other .NET tooling are unaffected.
+- Windows system directories grant `ALL APPLICATION PACKAGES` read access, so the
+  sandbox can read them. That is a Windows default, not a sandbox hole.
+- A toolchain installed where no such grant exists (user-profile paths, other
+  drives) fails inside the sandbox until an elevated run grants access.
+- Stale `mcphubsandbox_*` folders from an older per-run identity are still under
+  `%LOCALAPPDATA%\Packages`; there is no cleanup command yet.
+- The Client half requires a DSH restart or plugin reload to pick up changes.
 
 ## License
 
-MIT. See `LICENSE`.
+MIT. See [LICENSE](LICENSE).
