@@ -1,0 +1,145 @@
+# 任务目标：开发 MCP Hub 跨端沙箱执行器与 DSH 插件（薄适配器模式）
+
+## 0. 角色与上下文
+你是一个精通 Windows 底层安全机制（Win32 API、令牌权限、AppContainer）和 DSH 插件机制的 C# 资深架构师。
+当前我们有一个基于 C 核心（网关）+ C# GUI 的 MCP Hub 项目。现在我们要新增一个**独立进程沙箱执行器（Executor）**和一个**DSH 沙箱插件**。
+- **C 核心**：不做任何修改，保持原样。
+- **执行器（C#）**：独立后台进程，负责接收命名管道请求，使用 Windows 原生机制在受限环境中运行工具进程。
+- **DSH 插件**：由你（DSH）加载的薄适配器，拦截工具调用，转发给执行器。
+
+## 1. 核心架构与数据流
+1. DSH Agent 尝试调用工具（如 stdio 命令或本地 Python 脚本）。
+2. **DSH 插件**拦截该调用，获取当前会话的 `cwd`（工作区目录）。
+3. 插件通过**命名管道**（`\\.\pipe\MCPHubSandboxExecutor`）将 JSON 请求发给执行器。
+4. **执行器**解析请求，加载 `%LocalAppData%\MCPHub\config.json`，执行策略校验。
+5. 执行器创建受限令牌、Job Object，启动子进程，捕获 stdout/stderr。
+6. 执行完毕后，执行器将结果通过管道返回给插件，插件再返回给 DSH Agent。
+
+## 2. 核心接口定义
+
+### 2.1 命名管道消息协议
+所有消息使用 JSON 传输，外层包装如下：
+```json
+{
+  "RequestId": "guid-string",
+  "Action": "ExecuteTool",
+  "Payload": { ... }
+}
+2.2 执行请求 Payload
+json
+{
+  "SessionId": "string",
+  "WorkingDirectory": "C:\\path\\to\\cwd", // 会话的 cwd
+  "CommandLine": "python script.py",
+  "EnvironmentVariables": { "KEY": "VAL" },
+  "ToolName": "name_of_tool"
+}
+3. 核心逻辑实现要求（极度关键）
+3.1 强制接管与完全权限兼容
+无论 DSH 客户端处于何种模式（包括“完全权限”），执行器默认强制施加沙箱限制。
+
+仅当配置文件中 EnforceSandbox: false 时，才使用普通权限启动进程。
+
+3.2 Windows 内核级沙箱机制
+执行器在启动进程前，必须完成以下 Win32 API 调用：
+
+创建 WRITE_RESTRICTED 令牌：
+
+调用 OpenProcessToken 获取当前用户 Token。
+
+调用 CreateRestrictedToken，设置 WRITE_RESTRICTED。
+
+获取工作区目录的 SID（可自定义生成一个本地 SID 字符串），加入 restricting SIDs，确保只有该目录可写。
+
+创建 Job Object：
+
+调用 CreateJobObject。
+
+设置 JOBOBJECT_EXTENDED_LIMIT_INFORMATION，开启 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE。
+
+将创建的子进程通过 AssignProcessToJobObject 绑定。
+
+桌面操控与截屏防御：
+
+如果 AllowDesktopInteraction 为 false，创建子进程时必须将其完整性级别（Integrity Level）降为 Low。
+
+使用 CreateProcessAsUser 并配合受限环境块。
+
+Low IL 进程在 Windows UIPI 机制下无法读取高完整性窗口，无法注入键鼠，天然阻断截屏与操控。
+
+如果 ToolName 匹配黑名单（如 screenshot、mouse_click），直接拒绝执行。
+
+3.3 环境变量重定向
+在启动进程前，必须向环境块注入以下重定向变量，使其指向上文 WorkingDirectory 下的 .sandbox_tmp 目录：
+
+TEMP, TMP
+
+PIP_TARGET, PYTHONUSERBASE, PYTHONPYCACHEPREFIX
+
+NPM_CONFIG_PREFIX, NPM_CONFIG_CACHE, GOPATH, GOCACHE, CARGO_HOME
+
+4. 配置管理模块（config.json）
+路径：%LocalAppData%\MCPHub\config.json
+
+使用 FileSystemWatcher 监听文件变更，热重载配置。
+
+暴露内置 MCP 工具 update_mcp_hub_config 给 DSH，允许对话内修改配置，修改后立即落盘并热重载。
+
+配置文件结构参考：
+
+json
+{
+  "EnforceSandbox": true,
+  "AllowDesktopInteraction": false,
+  "BlockedTools": ["screenshot", "pyautogui", "mouse_click"],
+  "PythonRedirects": true
+}
+5. 分阶段实施与交付要求
+请严格按照以下阶段逐步进行，不要一次性输出所有代码。每完成一步，等待用户确认后再继续。
+
+Step 1: 执行器骨架与配置管理
+编写 C# 控制台程序，实现 FileSystemWatcher 监听、JSON 解析。
+
+实现控制台热重载打印测试。
+
+验证：手动修改 JSON，控制台能输出最新的配置项。
+
+Step 2: 命名管道服务与 P/Invoke 封装
+实现执行器的命名管道服务端（异步收发）。
+
+使用 CsWin32 或手写 P/Invoke 封装核心 API：CreateRestrictedToken、CreateJobObject、CreateProcessAsUser。
+
+Step 3: 受限进程启动
+整合 Step 1 和 Step 2，收到 ExecuteTool 请求后：
+
+创建受限令牌。
+
+设置环境变量重定向。
+
+启动一个测试程序（如 cmd.exe /c echo test），确保能捕获输出。
+
+验证：测试程序能正常运行，且写操作被限制在 WorkingDirectory 中。
+
+Step 4: Low IL 降级与防御
+实现 Low IL 完整性级别的设置。
+
+验证：启动一个试图截屏或注入键鼠的测试程序，确认被系统 UIPI 拦截或抛出权限错误。
+
+Step 5: DSH 插件对接
+编写 DSH 插件，注册 update_mcp_hub_config 工具。
+
+拦截工具调用，通过命名管道转发给执行器，并将执行器结果返回给 DSH。
+
+验证：在 DSH 对话中输入修改配置的指令，配置文件成功更新。
+
+Step 6: 完整测试用例
+用 Python 执行 pip install，验证是否写入到 WorkingDirectory。
+
+在完全权限模式下，测试越权写入 C:\Windows 是否被拒绝。
+
+6. 纪律与红线
+绝对禁止使用 Python 编写任何执行器或插件逻辑。
+
+安全边界的核心必须是 Windows 原生 API（令牌 + Job Object），不能仅仅依靠字符串过滤。
+
+如果遇到不确定的 Windows 安全机制（如 SID 生成、UIPI 限制），请在对话中提问，不要盲目猜测代码。

@@ -1,0 +1,32 @@
+开始 Step 4。本阶段核心目标是补齐真实工作场景的依赖（网络、运行时读取），并彻底固化 `AllowDesktopInteraction` 的防御逻辑。
+
+## 1. 防御截屏与键鼠操控验证（无需额外开发，只需验证）
+既然 AppContainer 默认无法访问交互式桌面，请编写一个验证测试：
+- 在沙箱内启动一个简单的 C# 程序或 PowerShell 脚本，尝试通过 `GetDC(NULL)` 或 `System.Windows.Forms` 截屏。
+- 验证行为：应当直接报错（拒绝访问）或抛出异常。
+- 结论写入 README：证明 `AllowDesktopInteraction=false` 时，AppContainer 原生切断了桌面交互。
+
+## 2. 解决全局运行时的文件读取（AppContainer 读授权）
+目前代码已支持给 `WorkingDirectory` 和自定义程序路径加 ACE。但是真实场景中，用户全局安装的 `python.exe` 或 `node.exe` 通常在 `C:\Users\xxx\AppData\Local\Programs\` 等非系统目录。AppContainer 读不到这些路径就会启动失败。
+- **新增逻辑**：执行器启动时，读取系统环境变量 `PATH`，剥离出所有包含可执行文件的目录。
+- **过滤**：排除包含 `Windows`, `System32`, `SysWOW64` 的路径（系统路径 AppContainer 有默认权限）。
+- **自动授权**：对剩下的路径（如 Python、Node 的安装目录），自动给当前 AppContainer SID 赋予 **读取和执行（RX）** 的 ACE。
+- 测试：在沙箱内运行 `python --version` 或 `node -v`，确保能成功输出。
+
+## 3. 网络策略与宿主代理（突破 AppContainer 断网限制）
+沙箱内执行 `pip install` 或调用外部 API 是刚需，但 AppContainer 默认断网。
+- **增加配置项**：`sandbox.json` 增加 `"EnableNetwork": true`（默认 true）。
+- **实现代理转发**：在执行器内部启动一个轻量级的本地 HTTP/SOCKS 代理服务器。
+- **注入环境变量**：启动子进程时，注入 `HTTP_PROXY=http://127.0.0.1:<proxyPort>`、`HTTPS_PROXY=http://127.0.0.1:<proxyPort>`。
+- **Loopback 豁免**：如果 `EnableNetwork` 为 true，在创建 AppContainer 时需赋予 `internetClient` 能力，并通过 `CheckNetIsolation` 或 Win32 API 自动为此 AppContainer Profile 添加 loopback 豁免，允许其连接到本地代理端口。
+- **测试**：在沙箱内使用 `curl http://example.com`，确保请求能通过宿主代理成功外发。
+
+## 4. Python 全局安装的重定向验证
+- 确保在沙箱内执行 `pip install requests`。
+- 验证 `requests` 库是否被实际安装到了 `WorkingDirectory` 下（由环境变量重定向保证），而不是全局 `site-packages`。
+- 验证 `%APPDATA%`、`%LOCALAPPDATA%` 的读取重定向是否正常（比如 `pip cache dir` 应该指向沙箱内的 profile 目录）。
+
+## 5. 实施纪律与交付
+1. 保持目前的 `sandbox.json` 完全独立，不要碰主网关的 `config.json`。
+2. 如果桌面防御验证、Python 读取授权、代理转发跑通，请更新 README.md，给出新的测试证明。
+3. 如果遇到 AppContainer 的“能力（Capability）”或“AppContainer Loopback 豁免”等 API 签名问题，请随时提问，不要盲目尝试。

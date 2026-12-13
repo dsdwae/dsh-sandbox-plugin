@@ -1,0 +1,13 @@
+{
+  "EnforceSandbox": true,
+  "AllowDesktopInteraction": false,
+  "BlockedTools": [
+    "screenshot",
+    "pyautogui",
+    "mouse_click"
+  ],
+  "PythonRedirects": true,
+  "EnableNetwork": true,
+  "PrivateWindowStation": "",
+  "ExecutionTimeoutMs": 300000
+}

@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MCP Hub sandbox",
+    "description": "Runs pwsh tool calls inside the MCP Hub AppContainer sandbox executor."
+  }
+}

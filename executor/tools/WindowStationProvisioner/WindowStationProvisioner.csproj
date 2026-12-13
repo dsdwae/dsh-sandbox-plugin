@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0-windows</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AssemblyName>MCPHub.WindowStationProvisioner</AssemblyName>
+    <!--
+      Console subsystem on purpose now: screen protection is started on demand
+      with one UAC prompt, and the resulting console window is the user's only
+      visible confirmation that an elevated process is running. It says so in
+      English and asks the user not to close it.
+    -->
+  </PropertyGroup>
+</Project>

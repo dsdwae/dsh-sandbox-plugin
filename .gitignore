@@ -1,0 +1,18 @@
+# Build outputs
+executor/bin/
+executor/obj/
+executor/build/
+executor/tools/*/bin/
+executor/tools/*/obj/
+dist/
+
+# Local visual-verification output (harness screenshots / DOM dumps)
+docs/ui-harness/out/
+docs/screenshots/
+
+# Editor / OS noise
+.vs/
+*.user
+Thumbs.db
+.DS_Store
+docs/archive/review/

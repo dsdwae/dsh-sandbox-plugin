@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "MCP Hub 沙箱",
+    "description": "将 pwsh 工具调用转发给 MCP Hub AppContainer 沙箱执行器运行。"
+  }
+}
